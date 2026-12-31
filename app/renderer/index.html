@@ -1,0 +1,220 @@
+<!doctype html>
+<html lang="ru">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <meta http-equiv="Content-Security-Policy" content="default-src 'none'; script-src 'self'; style-src 'self'; font-src 'self'; img-src 'self' data:; connect-src 'none'">
+  <title>WARP × Amnezia</title>
+  <link rel="stylesheet" href="assets/fonts/fonts.css">
+  <link rel="stylesheet" href="styles.css">
+</head>
+<body>
+  <div class="page">
+    <header class="topbar">
+      <div class="brand">
+        <div class="brand-mark" aria-hidden="true"><span>W</span><span>A</span></div>
+        <div class="brand-text">
+          <h1>WARP <span class="brand-x">×</span> AMNEZIA</h1>
+          <p>генератор конфигов и честная проверка в туннеле</p>
+        </div>
+      </div>
+      <div class="topbar-right">
+        <button id="awg-chip" class="awg-chip" type="button" data-kind="idle" title="Обновить статус AmneziaWG">
+          <span class="awg-dot"></span>
+          <span id="awg-text">Проверяем AmneziaWG…</span>
+        </button>
+        <button id="btn-settings" class="btn btn-ghost" type="button" aria-expanded="false" aria-controls="settings-panel">Настройки</button>
+      </div>
+    </header>
+
+    <div class="tape" aria-hidden="true">
+      <div class="tape-track">
+        <span class="tape-group">Рукопожатие в туннеле <b>✦</b> HTTPS-запрос через WARP <b>✦</b> новый аккаунт на каждый конфиг <b>✦</b> импорт в AmneziaWG <b>✦</b> без имитаций <b>✦</b></span>
+        <span class="tape-group">Рукопожатие в туннеле <b>✦</b> HTTPS-запрос через WARP <b>✦</b> новый аккаунт на каждый конфиг <b>✦</b> импорт в AmneziaWG <b>✦</b> без имитаций <b>✦</b></span>
+      </div>
+    </div>
+
+    <main>
+      <section class="control" aria-label="Параметры генерации">
+        <div class="control-grid">
+          <div class="control-field">
+            <span class="lbl">Сколько конфигов</span>
+            <div class="stepper">
+              <button id="count-dec" class="stepper-btn" type="button" aria-label="Уменьшить количество">−</button>
+              <input id="count-input" class="stepper-input" type="text" inputmode="numeric" autocomplete="off" aria-label="Количество конфигов">
+              <button id="count-inc" class="stepper-btn" type="button" aria-label="Увеличить количество">+</button>
+            </div>
+            <span class="hint">1–12, у каждого свой аккаунт</span>
+          </div>
+
+          <div class="control-field">
+            <span class="lbl">Версия AmneziaWG</span>
+            <div class="segmented" id="preset-seg" role="group" aria-label="Версия AmneziaWG">
+              <button type="button" data-value="3.1">3.1</button>
+              <button type="button" data-value="3.0">3.0</button>
+              <button type="button" data-value="2.0">2.0</button>
+            </div>
+            <span class="hint" id="preset-hint">—</span>
+          </div>
+
+          <div class="control-field">
+            <span class="lbl">Эндпоинт</span>
+            <div class="segmented" id="endpoint-seg" role="group" aria-label="Режим выбора эндпоинта">
+              <button type="button" data-value="auto">Автоподбор</button>
+              <button type="button" data-value="api">Из API</button>
+              <button type="button" data-value="custom">Свой</button>
+            </div>
+            <span class="hint" id="endpoint-hint">—</span>
+          </div>
+
+          <div class="control-action">
+            <button id="btn-generate" class="btn btn-primary btn-generate" type="button">
+              <span class="btn-generate-main" id="generate-main">Сгенерировать</span>
+              <span class="btn-generate-sub" id="generate-sub">—</span>
+            </button>
+          </div>
+        </div>
+      </section>
+
+      <section id="settings-panel" class="settings" hidden aria-label="Настройки">
+        <div class="settings-head">
+          <h2>Настройки</h2>
+          <p>Новые значения применяются к следующим конфигам; таймауты — к следующим проверкам и поиску эндпоинта.</p>
+        </div>
+        <form id="settings-form" class="settings-grid" novalidate autocomplete="off">
+          <label class="sfield">
+            <span class="lbl">Эндпоинт из API</span>
+            <input name="apiPort" type="text" inputmode="numeric" autocomplete="off">
+            <span class="hint">Порт по умолчанию 2408. Если сеть его режет — включите автоподбор.</span>
+          </label>
+          <label class="sfield sfield-wide">
+            <span class="lbl">Свой эндпоинт</span>
+            <input name="customEndpoint" type="text" placeholder="162.159.192.1:2408" autocomplete="off" spellcheck="false">
+            <span class="hint">Для режима «Свой». Формат host:порт.</span>
+          </label>
+          <label class="sfield">
+            <span class="lbl">Таймаут проверки, с</span>
+            <input name="checkTimeoutSec" type="text" inputmode="numeric" autocomplete="off">
+            <span class="hint">4–60. Сколько ждать рукопожатие и ответ 1.1.1.1.</span>
+          </label>
+          <label class="sfield">
+            <span class="lbl">Таймаут поиска эндпоинта, с</span>
+            <input name="scanTimeoutSec" type="text" inputmode="numeric" autocomplete="off">
+            <span class="hint">5–90. Перебор известных адресов и портов WARP.</span>
+          </label>
+          <label class="sfield">
+            <span class="lbl">Параллельно конфигов</span>
+            <input name="concurrency" type="text" inputmode="numeric" autocomplete="off">
+            <span class="hint">1–6. Одновременных регистраций и проверок.</span>
+          </label>
+          <label class="sfield">
+            <span class="lbl">MTU</span>
+            <input name="mtu" type="text" inputmode="numeric" autocomplete="off">
+            <span class="hint">576–1500. Для WARP оптимально 1280.</span>
+          </label>
+          <label class="sfield">
+            <span class="lbl">DNS через туннель</span>
+            <input name="dns" type="text" autocomplete="off" spellcheck="false">
+            <span class="hint">До трёх IP-адресов через запятую.</span>
+          </label>
+          <label class="sfield">
+            <span class="lbl">PersistentKeepalive, с</span>
+            <input name="keepalive" type="text" inputmode="numeric" autocomplete="off">
+            <span class="hint">0–120. 0 — отключить.</span>
+          </label>
+          <label class="sfield">
+            <span class="lbl">Прокси для Cloudflare API</span>
+            <input name="proxy" type="text" placeholder="socks5://127.0.0.1:1080" autocomplete="off" spellcheck="false">
+            <span class="hint">Необязательно. Используется только для регистрации аккаунта.</span>
+          </label>
+          <label class="sfield sfield-check">
+            <input name="ipv6" type="checkbox">
+            <span><b>Выдавать IPv6</b><br><small>Добавлять IPv6-адрес и маршрут ::/0 в конфиг.</small></span>
+          </label>
+          <div class="settings-note">
+            <b>Почему H1–H4 = 1–4 и S1–S4 = 0?</b>
+            <span>WARP — обычный WireGuard-сервер и не понимает изменённые заголовки и паддинг рукопожатия. Маскировка остаётся в мусорных пакетах, QUIC-пакете I1, паддинге полезной нагрузки и таймерах AmneziaWG 3.x.</span>
+          </div>
+          <div class="settings-error" id="settings-error" hidden></div>
+          <div class="settings-actions">
+            <button class="btn btn-primary" type="submit">Применить</button>
+            <button class="btn" type="button" id="btn-settings-cancel">Свернуть</button>
+            <button class="btn btn-mini" type="button" id="btn-open-folder">Открыть папку AmneziaWG</button>
+          </div>
+        </form>
+      </section>
+
+      <section class="steps" aria-label="Как это работает">
+        <article class="step">
+          <span class="step-num step-orange">01</span>
+          <div>
+            <h2>Свой аккаунт WARP</h2>
+            <p>Каждый конфиг регистрируется в Cloudflare API с новой парой ключей X25519.</p>
+          </div>
+        </article>
+        <article class="step">
+          <span class="step-num step-green">02</span>
+          <div>
+            <h2>Настоящая проверка</h2>
+            <p>warp-probe поднимает туннель в памяти, ждёт рукопожатие и скачивает <code>1.1.1.1/cdn-cgi/trace</code> через WARP.</p>
+          </div>
+        </article>
+        <article class="step">
+          <span class="step-num step-blue">03</span>
+          <div>
+            <h2>Импорт в один клик</h2>
+            <p>Проверенный конфиг попадает в каталог AmneziaWG, а служба сама шифрует его через DPAPI.</p>
+          </div>
+        </article>
+      </section>
+
+      <section class="workspace" aria-label="Конфиги">
+        <div id="empty" class="empty">
+          <div class="empty-mark" aria-hidden="true">→</div>
+          <div>
+            <h2>Конфигов пока нет</h2>
+            <p>Нажмите «Сгенерировать»: приложение зарегистрирует аккаунты, соберёт конфиги AmneziaWG и проверит каждый в реальном туннеле. В карточках появятся только подтверждённые результаты — адрес выхода, задержки рукопожатия и HTTPS-запроса.</p>
+          </div>
+        </div>
+
+        <div id="workspace-body" hidden>
+          <div class="summary" id="summary">
+            <div class="summary-stats" id="summary-stats"></div>
+            <div class="summary-actions" id="summary-actions">
+              <button class="btn btn-primary" id="btn-import-verified" type="button">Импортировать рабочие</button>
+              <button class="btn btn-paper" id="btn-check-all" type="button">Проверить все</button>
+              <button class="btn btn-paper" id="btn-export-verified" type="button">Экспорт .conf</button>
+              <button class="btn btn-paper-danger" id="btn-clear" type="button">Очистить</button>
+            </div>
+          </div>
+          <div id="cards" class="cards"></div>
+        </div>
+      </section>
+    </main>
+
+    <footer class="footer">
+      <span id="footer-left">warp-probe —</span>
+      <span>Ключи и конфиги хранятся только на этом компьютере</span>
+    </footer>
+  </div>
+
+  <div id="modal" class="modal" hidden>
+    <div class="modal-backdrop" data-close="1"></div>
+    <div class="modal-panel" role="dialog" aria-modal="true" aria-labelledby="modal-title">
+      <div class="modal-head">
+        <h2 id="modal-title">Конфиг</h2>
+        <button class="btn btn-mini" id="modal-close" type="button">Закрыть ✕</button>
+      </div>
+      <div class="modal-meta" id="modal-meta"></div>
+      <pre class="modal-pre" id="modal-pre"></pre>
+      <div class="modal-actions">
+        <button class="btn btn-solid" id="modal-reveal" type="button">Показать приватный ключ</button>
+        <button class="btn btn-primary" id="modal-copy" type="button">Копировать конфиг</button>
+      </div>
+    </div>
+  </div>
+
+  <div id="toasts" class="toasts" aria-live="polite"></div>
+  <script src="app.js"></script>
+</body>
+</html>

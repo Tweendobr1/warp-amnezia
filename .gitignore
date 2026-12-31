@@ -1,0 +1,5 @@
+node_modules/
+dist/
+build/icon-preview.png
+build/icon-512.png
+*.log
