@@ -4,7 +4,7 @@
   "version": "1.0.0",
   "description": "Генератор и честная проверка конфигов Cloudflare WARP для AmneziaWG",
   "main": "app/main.js",
-  "author": "dobryak",
+  "author": "Tweendobr1",
   "license": "MIT",
   "private": true,
   "scripts": {
