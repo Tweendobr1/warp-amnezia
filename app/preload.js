@@ -16,6 +16,7 @@ contextBridge.exposeInMainWorld('warp', {
   scan: (id) => ipcRenderer.invoke('configs:scan', id),
   importOne: (id) => ipcRenderer.invoke('configs:import', id),
   importVerified: () => ipcRenderer.invoke('configs:importVerified'),
+  importBest: () => ipcRenderer.invoke('configs:importBest'),
   copy: (id) => ipcRenderer.invoke('configs:copy', id),
   getConf: (id) => ipcRenderer.invoke('configs:get', id),
   exportOne: (id) => ipcRenderer.invoke('configs:export', id),

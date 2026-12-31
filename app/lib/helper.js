@@ -25,7 +25,7 @@ function cleanupStaleTemps(maxAgeMs = 30 * 60 * 1000) {
   try {
     const now = Date.now();
     for (const name of fs.readdirSync(TMP_DIR)) {
-      if (!name.endsWith('.conf') && !name.endsWith('.ps1')) continue;
+      if (!name.endsWith('.conf') && !name.endsWith('.ps1') && !name.endsWith('.json')) continue;
       const p = path.join(TMP_DIR, name);
       try {
         if (name.startsWith('probe-') && name.endsWith('.conf')) {

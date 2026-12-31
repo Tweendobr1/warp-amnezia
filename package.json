@@ -1,7 +1,7 @@
 {
   "name": "warp-amnezia",
   "productName": "WARP Amnezia",
-  "version": "1.0.0",
+  "version": "1.1.0",
   "description": "Генератор и честная проверка конфигов Cloudflare WARP для AmneziaWG",
   "main": "app/main.js",
   "author": "Tweendobr1",

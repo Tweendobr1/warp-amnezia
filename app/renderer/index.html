@@ -29,12 +29,23 @@
 
     <div class="tape" aria-hidden="true">
       <div class="tape-track">
-        <span class="tape-group">Рукопожатие в туннеле <b>✦</b> HTTPS-запрос через WARP <b>✦</b> новый аккаунт на каждый конфиг <b>✦</b> импорт в AmneziaWG <b>✦</b> без имитаций <b>✦</b></span>
-        <span class="tape-group">Рукопожатие в туннеле <b>✦</b> HTTPS-запрос через WARP <b>✦</b> новый аккаунт на каждый конфиг <b>✦</b> импорт в AmneziaWG <b>✦</b> без имитаций <b>✦</b></span>
+        <span class="tape-group">Рукопожатие в туннеле <b>✦</b> HTTPS-запрос через WARP <b>✦</b> новый аккаунт на каждый конфиг <b>✦</b> выбор лучшего и импорт <b>✦</b> автопроверка старых при запуске <b>✦</b> без имитаций <b>✦</b></span>
+        <span class="tape-group">Рукопожатие в туннеле <b>✦</b> HTTPS-запрос через WARP <b>✦</b> новый аккаунт на каждый конфиг <b>✦</b> выбор лучшего и импорт <b>✦</b> автопроверка старых при запуске <b>✦</b> без имитаций <b>✦</b></span>
       </div>
     </div>
 
     <main>
+      <section id="startup-banner" class="startup" data-kind="work" hidden aria-live="polite">
+        <div class="startup-mark" id="startup-mark" aria-hidden="true">↻</div>
+        <div class="startup-main">
+          <h2 class="startup-title" id="startup-title"></h2>
+          <p class="startup-text" id="startup-text"></p>
+          <div class="progress startup-progress" id="startup-progress" hidden><span></span></div>
+          <ul class="startup-list" id="startup-list" hidden></ul>
+        </div>
+        <button class="btn btn-mini startup-dismiss" id="startup-dismiss" type="button">Скрыть</button>
+      </section>
+
       <section class="control" aria-label="Параметры генерации">
         <div class="control-grid">
           <div class="control-field">
@@ -162,8 +173,8 @@
         <article class="step">
           <span class="step-num step-blue">03</span>
           <div>
-            <h2>Импорт в один клик</h2>
-            <p>Проверенный конфиг попадает в каталог AmneziaWG, а служба сама шифрует его через DPAPI.</p>
+            <h2>Лучший — в один клик</h2>
+            <p>Приложение само выбирает самый быстрый проверенный конфиг для импорта, а при следующем запуске перепроверяет старые и убирает сдохшие из AmneziaWG.</p>
           </div>
         </article>
       </section>
@@ -181,9 +192,10 @@
           <div class="summary" id="summary">
             <div class="summary-stats" id="summary-stats"></div>
             <div class="summary-actions" id="summary-actions">
-              <button class="btn btn-primary" id="btn-import-verified" type="button">Импортировать рабочие</button>
-              <button class="btn btn-paper" id="btn-check-all" type="button">Проверить все</button>
-              <button class="btn btn-paper" id="btn-export-verified" type="button">Экспорт .conf</button>
+              <button class="btn btn-best" id="btn-import-best" type="button" disabled>Импортировать лучший</button>
+              <button class="btn btn-primary" id="btn-import-verified" type="button" disabled>Импортировать рабочие</button>
+              <button class="btn btn-paper" id="btn-check-all" type="button" disabled>Проверить все</button>
+              <button class="btn btn-paper" id="btn-export-verified" type="button" disabled>Экспорт .conf</button>
               <button class="btn btn-paper-danger" id="btn-clear" type="button">Очистить</button>
             </div>
           </div>

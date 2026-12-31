@@ -22,6 +22,7 @@ const CONFIG_DIR = process.env.WARP_AMNEZIA_DIR
 
 const SCRIPT_DIR = path.join(os.tmpdir(), 'warp-amnezia');
 const ELEVATED_PS1 = path.join(SCRIPT_DIR, 'import-elevated.ps1');
+const REMOVE_PS1 = path.join(SCRIPT_DIR, 'remove-elevated.ps1');
 
 const VALID_NAME = /^[A-Za-z0-9_=+.-]{1,32}$/;
 
@@ -72,6 +73,18 @@ function listEncryptedNames() {
     }
   }
   return names.sort((a, b) => a.localeCompare(b, 'en'));
+}
+
+// Same as listNames(), but returns null when the directory cannot be read at
+// all. Callers use this to tell "AmneziaWG has no configs" apart from
+// "AmneziaWG is not installed / inaccessible" before clearing state.
+function listNamesSafe() {
+  try {
+    fs.readdirSync(CONFIG_DIR);
+  } catch {
+    return null;
+  }
+  return listNames();
 }
 
 // Picks a tunnel name that is free on disk and not yet reserved by the batch.
@@ -208,6 +221,287 @@ function writeElevatedScript() {
     '',
   ].join('\r\n');
   fs.writeFileSync(ELEVATED_PS1, content, 'utf8');
+}
+
+// Elevated removal: stops the tunnel service (AmneziaWGTunnel$<name>) if it is
+// running, deletes the service entry and removes the config files. The script
+// receives a JSON manifest and writes a JSON result array, so callers never
+// have to parse localized PowerShell error text.
+function writeRemoveScript() {
+  fs.mkdirSync(SCRIPT_DIR, { recursive: true });
+  const content = [
+    'param([Parameter(Mandatory=$true)][string]$Manifest, [Parameter(Mandatory=$true)][string]$Result)',
+    "$ErrorActionPreference = 'Continue'",
+    '$utf8 = New-Object System.Text.UTF8Encoding($false)',
+    '$raw = [System.IO.File]::ReadAllText($Manifest, [System.Text.Encoding]::UTF8)',
+    '$items = @((ConvertFrom-Json -InputObject $raw).items)',
+    '$out = @()',
+    'foreach ($item in $items) {',
+    '  $name = [string]$item.name',
+    "  $svcName = 'AmneziaWGTunnel$' + $name",
+    '  $svcBlocked = $false',
+    "  $svcError = ''",
+    '  try {',
+    '    $svc = Get-Service -Name $svcName -ErrorAction SilentlyContinue',
+    '    if ($null -ne $svc) {',
+    "      if ($svc.Status -ne 'Stopped') {",
+    '        try {',
+    '          Stop-Service -Name $svcName -Force -ErrorAction Stop',
+    "          $svc.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(8))",
+    '        } catch { $svcError = [string]$_.Exception.Message }',
+    '      }',
+    '      try { & sc.exe delete $svcName 2>$null | Out-Null } catch {}',
+    '      Start-Sleep -Milliseconds 250',
+    '      $left = Get-Service -Name $svcName -ErrorAction SilentlyContinue',
+    "      if ($null -ne $left -and $left.Status -ne 'Stopped') {",
+    '        $svcBlocked = $true',
+    "        if (-not $svcError) { $svcError = 'служба туннеля не остановилась' }",
+    '      }',
+    '    }',
+    '  } catch { $svcBlocked = $true; $svcError = [string]$_.Exception.Message }',
+    '  $ok = $true',
+    "  $err = ''",
+    '  foreach ($p in @($item.paths)) {',
+    '    try {',
+    '      if (Test-Path -LiteralPath $p) { [System.IO.File]::Delete($p) }',
+    "      if (Test-Path -LiteralPath $p) { $ok = $false; if (-not $err) { $err = 'файл не удалился' } }",
+    "    } catch { $ok = $false; if (-not $err) { $err = [string]$_.Exception.Message } }",
+    '  }',
+    "  if ($svcBlocked) { $ok = $false; if (-not $err) { $err = 'не удалось остановить туннель в AmneziaWG: ' + $svcError } }",
+    '  $out += [pscustomobject]@{ name = $name; ok = [bool]$ok; error = [string]$err }',
+    '}',
+    '$json = ConvertTo-Json -InputObject @($out) -Compress',
+    '[System.IO.File]::WriteAllText($Result, $json, $utf8)',
+    'if (@($out | Where-Object { -not $_.ok }).Count -gt 0) { exit 1 } else { exit 0 }',
+    '',
+  ].join('\r\n');
+  // Windows PowerShell 5.1 reads BOM-less scripts as ANSI, so the Cyrillic
+  // messages below would break parsing without the UTF-8 BOM.
+  fs.writeFileSync(REMOVE_PS1, `\uFEFF${content}`, 'utf8');
+}
+
+function configPathsForName(name) {
+  return [path.join(CONFIG_DIR, `${name}.conf.dpapi`), path.join(CONFIG_DIR, `${name}.conf`)];
+}
+
+// Best-effort direct stop of AmneziaWG tunnel services for the given config
+// names. Returns Map<name, {existed, stopped, error}>. When the process is not
+// elevated and a service exists, stopping fails with access denied — callers
+// then retry through the UAC-elevated removal script.
+async function stopTunnelServices(names) {
+  const out = new Map();
+  if (!names.length) return out;
+  const script = `
+$ErrorActionPreference = 'SilentlyContinue'
+$names = ConvertFrom-Json -InputObject @'
+${JSON.stringify(names)}
+'@
+$out = @()
+foreach ($n in @($names)) {
+  $name = [string]$n
+  $svcName = 'AmneziaWGTunnel$' + $name
+  $svc = Get-Service -Name $svcName -ErrorAction SilentlyContinue
+  if ($null -eq $svc) {
+    $out += [pscustomobject]@{ name = $name; existed = $false; stopped = $true; error = '' }
+    continue
+  }
+  $err = ''
+  try {
+    if ($svc.Status -ne 'Stopped') {
+      Stop-Service -Name $svcName -Force -ErrorAction Stop
+      $svc.WaitForStatus('Stopped', [TimeSpan]::FromSeconds(8))
+    }
+  } catch { $err = [string]$_.Exception.Message }
+  if (-not $err) {
+    try { & sc.exe delete $svcName 2>$null | Out-Null } catch {}
+  }
+  $out += [pscustomobject]@{ name = $name; existed = $true; stopped = [bool](-not $err); error = [string]$err }
+}
+ConvertTo-Json -InputObject @($out) -Compress
+`;
+  const res = await runPowerShell(script, 30000);
+  try {
+    const parsed = JSON.parse((res.stdout || '[]').replace(/^\uFEFF/, ''));
+    for (const item of Array.isArray(parsed) ? parsed : [parsed]) {
+      if (item && item.name) out.set(String(item.name), item);
+    }
+  } catch {
+    // PowerShell unavailable: treat as "no services found" and let file
+    // deletion / the elevated fallback decide.
+  }
+  return out;
+}
+
+async function removeElevated(items) {
+  const out = new Map();
+  const token = crypto.randomBytes(6).toString('hex');
+  const manifest = path.join(SCRIPT_DIR, `remove-${token}.json`);
+  const resultPath = path.join(SCRIPT_DIR, `remove-${token}.out.json`);
+  try {
+    fs.mkdirSync(SCRIPT_DIR, { recursive: true });
+    writeRemoveScript();
+    fs.writeFileSync(manifest, JSON.stringify({ items }), 'utf8');
+    try {
+      fs.unlinkSync(resultPath);
+    } catch {
+      // ignore
+    }
+  } catch (err) {
+    for (const it of items) {
+      out.set(it.name, { name: it.name, ok: false, error: `не удалось подготовить удаление: ${err.message}` });
+    }
+    return out;
+  }
+
+  const inner = [
+    '-NoProfile',
+    '-NonInteractive',
+    '-ExecutionPolicy',
+    'Bypass',
+    '-File',
+    `"${REMOVE_PS1}"`,
+    '-Manifest',
+    `"${manifest}"`,
+    '-Result',
+    `"${resultPath}"`,
+  ].join(' ');
+
+  const outer = `
+$ErrorActionPreference = 'Stop'
+try {
+  $p = Start-Process -FilePath 'powershell.exe' -Verb RunAs -Wait -PassThru -WindowStyle Hidden -ArgumentList ${psQuote(inner)}
+  exit $p.ExitCode
+} catch {
+  exit 1223
+}
+`;
+
+  try {
+    const res = await runPowerShell(outer, 120000);
+    const code = res.error && typeof res.error.code === 'number' ? res.error.code : 0;
+    let list = [];
+    try {
+      const text = fs.readFileSync(resultPath, 'utf8').replace(/^\uFEFF/, '');
+      const parsed = JSON.parse(text);
+      list = Array.isArray(parsed) ? parsed : parsed ? [parsed] : [];
+    } catch {
+      list = [];
+    }
+    for (const it of list) {
+      if (it && it.name) {
+        out.set(String(it.name), { name: String(it.name), ok: !!it.ok, error: String(it.error || '') });
+      }
+    }
+    for (const item of items) {
+      if (out.has(item.name)) continue;
+      let error;
+      if (code === 1223) {
+        error = 'нужны права администратора: подтвердите запрос UAC или запустите приложение от имени администратора';
+      } else if (res.error) {
+        error = `удаление с правами администратора завершилось с кодом ${code}`;
+      } else {
+        error = 'не удалось получить результат удаления';
+      }
+      out.set(item.name, { name: item.name, ok: false, error });
+    }
+  } finally {
+    try {
+      fs.unlinkSync(manifest);
+    } catch {
+      // ignore
+    }
+    try {
+      fs.unlinkSync(resultPath);
+    } catch {
+      // ignore
+    }
+  }
+  return out;
+}
+
+/**
+ * Removes configs previously imported into AmneziaWG. Both the encrypted
+ * .conf.dpapi and a pending plain .conf are deleted; a running tunnel service
+ * for the config is stopped first. If the app is not elevated, a single UAC
+ * prompt covers the whole batch.
+ * @param {string[]} rawNames
+ * @returns {Promise<{results: {name: string, ok: boolean, error: string}[]}>}
+ */
+async function removeNames(rawNames) {
+  const unique = [];
+  const seen = new Set();
+  for (const raw of rawNames || []) {
+    const name = String(raw || '');
+    if (!name || !VALID_NAME.test(name)) continue;
+    if (seen.has(name.toLowerCase())) continue;
+    seen.add(name.toLowerCase());
+    unique.push(name);
+  }
+  const results = unique.map((name) => ({ name, ok: false, error: '' }));
+  if (!unique.length) return { results };
+  const byName = new Map(results.map((r) => [r.name, r]));
+
+  if (!fs.existsSync(CONFIG_DIR)) {
+    for (const r of results) r.ok = true;
+    return { results };
+  }
+
+  const svc = await stopTunnelServices(unique);
+  const forceElevation = process.env.WARP_AMNEZIA_FORCE_ELEVATION === '1';
+  const needElevation = [];
+
+  for (const name of unique) {
+    const r = byName.get(name);
+    const paths = configPathsForName(name);
+    const existing = paths.filter((p) => fs.existsSync(p));
+    const s = svc.get(name);
+    const svcBlocked = !!(s && s.existed && s.stopped === false);
+
+    if ((forceElevation && (existing.length || svcBlocked)) || svcBlocked) {
+      needElevation.push({ name, paths });
+      continue;
+    }
+
+    let failed = false;
+    for (const p of existing) {
+      try {
+        fs.unlinkSync(p);
+      } catch (err) {
+        if (err && err.code === 'ENOENT') continue;
+        failed = true;
+        break;
+      }
+    }
+    if (failed) {
+      needElevation.push({ name, paths });
+      continue;
+    }
+    r.ok = true;
+  }
+
+  if (needElevation.length) {
+    const elevated = await removeElevated(needElevation);
+    for (const item of needElevation) {
+      const r = byName.get(item.name);
+      const er = elevated.get(item.name);
+      if (er && er.ok) {
+        r.ok = true;
+        r.error = '';
+      } else {
+        r.ok = false;
+        r.error = (er && er.error) || 'не удалось удалить конфиг из AmneziaWG';
+      }
+    }
+  }
+
+  for (const r of results) {
+    if (!r.ok) continue;
+    if (configPathsForName(r.name).some((p) => fs.existsSync(p))) {
+      r.ok = false;
+      r.error = 'файл конфига всё ещё существует';
+    }
+  }
+  return { results };
 }
 
 // importElevated copies a config through a UAC-elevated PowerShell process.
@@ -373,7 +667,9 @@ module.exports = {
   installDir,
   detect,
   listNames,
+  listNamesSafe,
   listEncryptedNames,
   sanitizeName,
   importMany,
+  removeNames,
 };

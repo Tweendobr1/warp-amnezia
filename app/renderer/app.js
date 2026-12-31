@@ -36,6 +36,8 @@
   let bulkBusy = new Set();
   let settingsOpen = false;
   let modalState = null;
+  let dismissedStartup = null;
+  let startupToastRun = null;
   const cardCache = new Map();
 
   const $ = (id) => document.getElementById(id);
@@ -43,6 +45,13 @@
   const els = {
     awgChip: $('awg-chip'),
     awgText: $('awg-text'),
+    startupBanner: $('startup-banner'),
+    startupMark: $('startup-mark'),
+    startupTitle: $('startup-title'),
+    startupText: $('startup-text'),
+    startupProgress: $('startup-progress'),
+    startupList: $('startup-list'),
+    startupDismiss: $('startup-dismiss'),
     btnSettings: $('btn-settings'),
     countDec: $('count-dec'),
     countInc: $('count-inc'),
@@ -62,6 +71,7 @@
     empty: $('empty'),
     workspaceBody: $('workspace-body'),
     summaryStats: $('summary-stats'),
+    btnImportBest: $('btn-import-best'),
     btnImportVerified: $('btn-import-verified'),
     btnCheckAll: $('btn-check-all'),
     btnExportVerified: $('btn-export-verified'),
@@ -290,12 +300,16 @@
     renderControls();
   }
 
+  function startupBusy() {
+    return !!(state.startup && state.startup.active);
+  }
+
   function renderControls() {
     const s = state.settings;
     if (!s) return;
     const configs = state.configs || [];
     const working = configs.some((c) => TRANSIENT.has(c.status));
-    const generating = working || bulkBusy.has('generate');
+    const generating = working || bulkBusy.has('generate') || startupBusy();
     els.btnGenerate.disabled = generating;
     els.generateMain.textContent = generating ? 'Идёт работа…' : 'Сгенерировать';
     els.generateSub.textContent = generating
@@ -387,28 +401,49 @@
 
     const toImport = configs.filter((c) => c.status === 'verified' && c.probe && c.probe.ok && !c.importedAs).length;
     const anyWithConf = configs.some((c) => c.hasConf);
-    const importBusy = bulkBusy.has('import');
+    const startupActive = startupBusy();
+    const importBestBusy = bulkBusy.has('importBest');
+    const importVerifiedBusy = bulkBusy.has('importVerified');
+    const importBusy = importBestBusy || importVerifiedBusy;
     const checkBusy = bulkBusy.has('checkAll');
     const exportBusy = bulkBusy.has('export');
+    // While the startup re-check is running the previous results are stale:
+    // don't advertise a "best" config until fresh probes are in.
+    const best = startupActive ? null : state.best || null;
 
-    els.btnImportVerified.disabled = toImport === 0 || importBusy || checkBusy;
-    els.btnImportVerified.textContent = importBusy
+    els.btnImportBest.disabled = !best || importBusy || checkBusy || startupActive;
+    els.btnImportBest.textContent = importBestBusy
+      ? 'Импортируем лучший…'
+      : best
+        ? `Импортировать лучший · ${best.name}`
+        : 'Импортировать лучший';
+    els.btnImportBest.title = best
+      ? best.score != null
+        ? `Самый быстрый проверенный конфиг: ${best.name} — ${best.score} мс (рукопожатие + HTTPS через WARP)`
+        : `Самый быстрый проверенный конфиг: ${best.name}`
+      : 'Нет проверенных конфигов, которые ещё не импортированы в AmneziaWG';
+
+    els.btnImportVerified.disabled = toImport === 0 || importBusy || checkBusy || startupActive;
+    els.btnImportVerified.textContent = importVerifiedBusy
       ? 'Импортируем…'
       : toImport
         ? `Импортировать рабочие (${toImport})`
         : 'Импортировать рабочие';
 
-    els.btnCheckAll.disabled = !anyWithConf || checkBusy || importBusy;
+    els.btnCheckAll.disabled = !anyWithConf || checkBusy || importBusy || startupActive;
     els.btnCheckAll.textContent = checkBusy ? 'Проверяем…' : 'Проверить все';
 
-    els.btnExportVerified.disabled = verified === 0 || exportBusy || importBusy;
+    els.btnExportVerified.disabled = verified === 0 || exportBusy || importBusy || startupActive;
     els.btnExportVerified.textContent = exportBusy ? 'Экспортируем…' : 'Экспорт .conf';
 
-    els.btnClear.disabled = importBusy || exportBusy || checkBusy;
+    els.btnClear.disabled = importBusy || exportBusy || checkBusy || startupActive;
   }
 
   function buildCard(cfg, idx, isNew) {
     const busy = cardBusy.get(cfg.id) || '';
+    const startupActive = startupBusy();
+    const locked = !!busy || startupActive;
+    const isBest = !startupActive && !!(state.best && state.best.id === cfg.id);
     const status = cfg.status || 'error';
     const transient = TRANSIENT.has(status);
     const probe = cfg.probe || null;
@@ -450,9 +485,13 @@
     }
 
     const el = document.createElement('article');
-    el.className = `card ${statusClass}${isNew ? ' is-new' : ''}`;
+    el.className = `card ${statusClass}${isBest ? ' card--best' : ''}${isNew ? ' is-new' : ''}`;
     el.dataset.id = cfg.id;
 
+    const bestScore = state.best && state.best.score != null ? ` (${state.best.score} мс)` : '';
+    const bestStamp = isBest
+      ? `<span class="stamp stamp--best" title="Самый быстрый проверенный конфиг${esc(bestScore)}: минимальная сумма рукопожатия и HTTPS-запроса через WARP">★ Лучший</span>`
+      : '';
     const stamp = verified
       ? '<span class="stamp" title="Рукопожатие и HTTPS-запрос через WARP подтверждены">Проверено</span>'
       : '';
@@ -461,6 +500,7 @@
       <span class="card-index" title="Номер в списке">${String(idx + 1).padStart(2, '0')}</span>
       <span class="chip ${chipClass}"><i class="chip-dot"></i>${esc(chipText)}</span>
       <span class="card-preset">AmneziaWG ${esc(cfg.preset || '')}</span>
+      ${bestStamp}
       ${stamp}
     </div>`;
 
@@ -501,6 +541,16 @@
         <div class="metric metric--ip" title="Адрес выхода в интернет"><span class="metric-k">Выход</span><span class="metric-v">${esc(probe.exit_ip || '—')}</span></div>
         <div class="metric" title="warp=${esc(probe.warp || '')} · colo=${esc(probe.colo || '')} · loc=${esc(probe.loc || '')}"><span class="metric-k">ЦОД / WARP</span><span class="metric-v">${warpCell}</span></div>
       </div>`;
+      if (isBest) {
+        const b = state.best || {};
+        const parts = [];
+        if (b.handshake_ms != null) parts.push(`рукопожатие ${b.handshake_ms} мс`);
+        if (b.trace_ms != null) parts.push(`HTTPS ${b.trace_ms} мс`);
+        const detail = parts.length
+          ? `: ${parts.join(' + ')}${b.score != null ? ` = ${b.score} мс` : ''}`
+          : '';
+        body += `<div class="best-note"><b>★ Лучший</b> среди проверенных${esc(detail)}</div>`;
+      }
     } else {
       const stage = (probe && probe.stage) || 'unknown';
       const headline = STAGE_HEADLINES[stage] || 'Проверка не пройдена';
@@ -520,23 +570,23 @@
     const disabled = (cond) => (cond ? ' disabled' : '');
     let mainRow = '';
     if (verified) {
-      mainRow += `<button class="btn btn-solid" type="button" data-act="check"${disabled(!!busy)}>${busy === 'check' ? 'Проверяем…' : 'Проверить'}</button>`;
+      mainRow += `<button class="btn btn-solid" type="button" data-act="check"${disabled(locked)}>${busy === 'check' ? 'Проверяем…' : 'Проверить'}</button>`;
       if (imported) {
         mainRow += '<button class="btn btn-done" type="button" disabled>В AmneziaWG ✓</button>';
       } else {
-        mainRow += `<button class="btn btn-primary" type="button" data-act="import"${disabled(!!busy)}>${busy === 'import' ? 'Импортируем…' : 'В AmneziaWG'}</button>`;
+        mainRow += `<button class="btn btn-primary" type="button" data-act="import"${disabled(locked)}>${busy === 'import' ? 'Импортируем…' : 'В AmneziaWG'}</button>`;
       }
     } else if (status === 'failed' && hasConf) {
-      mainRow += `<button class="btn btn-solid" type="button" data-act="check"${disabled(!!busy)}>${busy === 'check' ? 'Проверяем…' : 'Проверить'}</button>`;
-      mainRow += `<button class="btn btn-warn" type="button" data-act="scan"${disabled(!!busy)}>${busy === 'scan' ? 'Ищем эндпоинт…' : 'Найти эндпоинт'}</button>`;
+      mainRow += `<button class="btn btn-solid" type="button" data-act="check"${disabled(locked)}>${busy === 'check' ? 'Проверяем…' : 'Проверить'}</button>`;
+      mainRow += `<button class="btn btn-warn" type="button" data-act="scan"${disabled(locked)}>${busy === 'scan' ? 'Ищем эндпоинт…' : 'Найти эндпоинт'}</button>`;
     }
 
     const moreRow = [
-      `<button class="btn btn-mini" type="button" data-act="view"${disabled(!hasConf || !!busy)}>Конфиг</button>`,
-      `<button class="btn btn-mini" type="button" data-act="copy"${disabled(!hasConf || !!busy)}>${busy === 'copy' ? 'Копируем…' : 'Копировать'}</button>`,
-      `<button class="btn btn-mini" type="button" data-act="save"${disabled(!hasConf || !!busy)}>${busy === 'save' ? 'Сохраняем…' : 'Экспорт .conf'}</button>`,
+      `<button class="btn btn-mini" type="button" data-act="view"${disabled(!hasConf || locked)}>Конфиг</button>`,
+      `<button class="btn btn-mini" type="button" data-act="copy"${disabled(!hasConf || locked)}>${busy === 'copy' ? 'Копируем…' : 'Копировать'}</button>`,
+      `<button class="btn btn-mini" type="button" data-act="save"${disabled(!hasConf || locked)}>${busy === 'save' ? 'Сохраняем…' : 'Экспорт .conf'}</button>`,
       '<span class="spacer"></span>',
-      `<button class="btn btn-mini btn-mini-danger" type="button" data-act="delete"${disabled(busy === 'import' || busy === 'delete')}>Удалить</button>`,
+      `<button class="btn btn-mini btn-mini-danger" type="button" data-act="delete"${disabled(locked)}>Удалить</button>`,
     ].join('');
 
     const actions = `<div class="card-actions">
@@ -551,9 +601,11 @@
   function renderCards() {
     const configs = state.configs || [];
     const seen = new Set();
+    const startupActive = startupBusy();
+    const bestId = !startupActive && state.best ? state.best.id : null;
     configs.forEach((cfg, idx) => {
       seen.add(cfg.id);
-      const sig = JSON.stringify([idx, cfg, cardBusy.get(cfg.id) || '']);
+      const sig = JSON.stringify([idx, cfg, cardBusy.get(cfg.id) || '', bestId, startupActive]);
       const cached = cardCache.get(cfg.id);
       if (cached && cached.sig === sig) return;
       const el = buildCard(cfg, idx, !cached);
@@ -686,8 +738,8 @@
   }
 
   async function onImportVerified() {
-    if (bulkBusy.has('import')) return;
-    setBulkBusy('import', true);
+    if (bulkBusy.has('importVerified') || bulkBusy.has('importBest')) return;
+    setBulkBusy('importVerified', true);
     try {
       const res = await api.importVerified();
       await refreshAmnezia();
@@ -703,7 +755,34 @@
         toast((f && f.error) || (res && res.error) || 'Не удалось импортировать', 'error');
       }
     } finally {
-      setBulkBusy('import', false);
+      setBulkBusy('importVerified', false);
+    }
+  }
+
+  async function onImportBest() {
+    if (bulkBusy.has('importBest') || bulkBusy.has('importVerified')) return;
+    const offered = state.best ? { ...state.best } : null;
+    setBulkBusy('importBest', true);
+    try {
+      const res = await api.importBest();
+      await refreshAmnezia();
+      if (res && res.ok && res.imported && res.imported.length) {
+        const importedAs = res.imported[0].name;
+        const bestName = (res.best && res.best.name) || (offered && offered.name) || importedAs;
+        const scoreTxt = offered && offered.score != null ? ` (${offered.score} мс)` : '';
+        const same = importedAs === bestName;
+        toast(
+          same
+            ? `Лучший конфиг ${bestName}${scoreTxt} импортирован в AmneziaWG`
+            : `Лучший конфиг ${bestName}${scoreTxt} импортирован в AmneziaWG как ${importedAs}`,
+          'success'
+        );
+      } else {
+        const f = res && res.failed && res.failed[0];
+        toast((f && f.error) || (res && res.error) || 'Не удалось импортировать лучший конфиг', 'error');
+      }
+    } finally {
+      setBulkBusy('importBest', false);
     }
   }
 
@@ -736,6 +815,146 @@
     } catch {
       // ignore
     }
+  }
+
+  // ------------------------------------------------------------ startup check
+
+  function pluralConfigs(n) {
+    return plural(n, ['конфиг', 'конфига', 'конфигов']);
+  }
+
+  function startupAllAliveTitle(n) {
+    return n === 1
+      ? 'Автопроверка: конфиг работает'
+      : `Автопроверка: все ${n} ${pluralConfigs(n)} ${plural(n, ['работает', 'работают', 'работают'])}`;
+  }
+
+  function renderStartupBanner() {
+    const s = state.startup;
+    const el = els.startupBanner;
+    if (!s || dismissedStartup === s.runId) {
+      el.hidden = true;
+      return;
+    }
+    el.hidden = false;
+    let kind = 'work';
+    let mark = '↻';
+    let title = '';
+    let text = '';
+    let items = [];
+    const active = !!s.active;
+    const n = Number(s.total) || 0;
+    const dead = Array.isArray(s.dead) ? s.dead : [];
+
+    if (active) {
+      if (s.phase === 'removing') {
+        kind = 'work';
+        mark = '↻';
+        title = 'Убираем сдохшие конфиги из AmneziaWG';
+        text = 'Удаляем старые конфиги из AmneziaWG. Если потребуются права администратора, появится запрос UAC.';
+      } else {
+        kind = 'work';
+        mark = '↻';
+        title = 'Автопроверка после запуска';
+        text = `Проверяем старые конфиги: ${Math.min(s.done || 0, n)} из ${n}. Это может занять до минуты.`;
+      }
+    } else if (s.error) {
+      kind = 'bad';
+      mark = '!';
+      title = 'Автопроверка не завершилась';
+      text = `Автопроверка прервана: ${s.error}. Проверьте карточки конфигов ниже.`;
+    } else if (s.skippedRemoval) {
+      kind = 'warn';
+      mark = '!';
+      title = 'Автопроверка не удалась: ни один конфиг не ответил';
+      text =
+        'Похоже, проблема с сетью или WARP недоступен. Чтобы не удалить рабочие туннели из-за сбоя, конфиги в AmneziaWG не тронуты. Попробуйте «Проверить все» позже.';
+    } else if (!dead.length) {
+      kind = 'ok';
+      mark = '✓';
+      title = startupAllAliveTitle(n);
+      text = 'Рукопожатие и HTTPS через WARP прошли. В AmneziaWG ничего не меняли.';
+    } else {
+      kind = 'bad';
+      mark = '✕';
+      const alive = Number.isFinite(s.alive) ? s.alive : Math.max(0, n - dead.length);
+      const removed = dead.filter((d) => d.removed);
+      const importedDead = dead.filter((d) => d.wasImported);
+      const failedRem = dead.filter((d) => d.wasImported && !d.removed);
+      title = `Сдохшие конфиги: ${dead.length}`;
+      const parts = [];
+      if (removed.length) parts.push(`Удалено из AmneziaWG: ${removed.map((d) => d.name).join(', ')}.`);
+      if (failedRem.length) parts.push(`Не удалось удалить из AmneziaWG: ${failedRem.map((d) => d.name).join(', ')}.`);
+      if (!importedDead.length) parts.push('Сдохшие конфиги не были импортированы — в AmneziaWG ничего не удалялось.');
+      parts.push(`Работают: ${alive} из ${n}.`);
+      text = parts.join(' ');
+    }
+
+    if (!active && dead.length) {
+      items = dead.map((d) => {
+        let tag = 'не был импортирован';
+        let tagKind = 'plain';
+        if (d.removed) {
+          tag = 'удалён из AmneziaWG';
+          tagKind = 'removed';
+        } else if (d.wasImported && s.skippedRemoval) {
+          tag = 'в AmneziaWG не тронут';
+          tagKind = 'kept';
+        } else if (d.wasImported) {
+          tag = 'остался в AmneziaWG';
+          tagKind = 'failed';
+        }
+        let why = localizeError(d.error);
+        if (d.wasImported && !d.removed && !s.skippedRemoval && d.removeError) {
+          why += ` · удаление: ${d.removeError}`;
+        }
+        return `<li class="startup-dead">
+          <span class="startup-dead-name">${esc(d.name)}</span>
+          <span class="startup-dead-tag" data-kind="${tagKind}">${esc(tag)}</span>
+          <span class="startup-dead-why">${esc(why)}</span>
+        </li>`;
+      });
+      els.startupList.innerHTML = items.join('');
+      els.startupList.hidden = false;
+    } else {
+      els.startupList.innerHTML = '';
+      els.startupList.hidden = true;
+    }
+
+    el.dataset.kind = kind;
+    els.startupMark.textContent = mark;
+    els.startupTitle.textContent = title;
+    els.startupText.textContent = text;
+    els.startupProgress.hidden = !active;
+    els.startupDismiss.hidden = active;
+  }
+
+  function maybeToastStartup(s) {
+    if (!s || s.active || s.phase !== 'done') return;
+    if (startupToastRun === s.runId) return;
+    startupToastRun = s.runId;
+    const n = Number(s.total) || 0;
+    if (s.error) {
+      toast(`Автопроверка не завершилась: ${s.error}`, 'error', { duration: 7000 });
+      return;
+    }
+    const dead = Array.isArray(s.dead) ? s.dead : [];
+    if (s.skippedRemoval) {
+      toast('Автопроверка: ни один конфиг не ответил. Конфиги в AmneziaWG не тронуты', 'warn', { duration: 7500 });
+      return;
+    }
+    if (!dead.length) {
+      if (n > 0) {
+        toast(startupAllAliveTitle(n), 'success', { duration: 5000 });
+      }
+      return;
+    }
+    const removed = dead.filter((d) => d.removed).map((d) => d.name);
+    const failed = dead.filter((d) => d.wasImported && !d.removed).map((d) => d.name);
+    let msg = `Сдохли: ${dead.map((d) => d.name).join(', ')}.`;
+    if (removed.length) msg += ` Удалены из AmneziaWG: ${removed.join(', ')}.`;
+    if (failed.length) msg += ` Не удалось удалить: ${failed.join(', ')}.`;
+    toast(msg, failed.length ? 'error' : 'warn', { duration: 8000 });
   }
 
   // ---------------------------------------------------------------- modal
@@ -859,9 +1078,14 @@
     });
 
     els.btnCheckAll.addEventListener('click', onCheckAll);
+    els.btnImportBest.addEventListener('click', onImportBest);
     els.btnImportVerified.addEventListener('click', onImportVerified);
     els.btnExportVerified.addEventListener('click', onExportVerified);
     els.btnClear.addEventListener('click', onClear);
+    els.startupDismiss.addEventListener('click', () => {
+      if (state.startup) dismissedStartup = state.startup.runId;
+      renderStartupBanner();
+    });
 
     els.awgChip.addEventListener('click', async () => {
       await refreshAmnezia();
@@ -896,6 +1120,8 @@
       state = newState;
       syncControlsFromState();
       renderWorkspace();
+      renderStartupBanner();
+      maybeToastStartup(state.startup);
     });
     try {
       const res = await api.init();
@@ -909,6 +1135,8 @@
       renderAmnezia();
       syncControlsFromState();
       renderWorkspace();
+      renderStartupBanner();
+      maybeToastStartup(state.startup);
       if (!helperVersion) {
         toast('Помощник warp-probe.exe не найден — проверка и генерация недоступны', 'error', { duration: 7000 });
       }

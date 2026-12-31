@@ -14,6 +14,8 @@ const T = {
   ERROR: 'error',
 };
 
+const STARTUP_BUSY_ERROR = 'Дождитесь окончания автопроверки при запуске';
+
 function sleep(ms) {
   return new Promise((resolve) => setTimeout(resolve, ms));
 }
@@ -60,10 +62,41 @@ class Manager {
     // memory only: they depend on the current network.
     this.workingEndpoints = [];
     this.scanChain = Promise.resolve();
+    // Startup re-check of saved configs (in memory only: the report is shown
+    // in the window of the current run).
+    this.startup = null;
+    this.startupPromise = null;
+    // Configs whose import is currently in flight.
+    this.importing = new Set();
   }
 
   snapshot() {
-    return this.store.snapshot();
+    const snap = this.store.snapshot();
+    snap.best = this.bestInfo();
+    snap.startup = this.publicStartup();
+    return snap;
+  }
+
+  startupBusy() {
+    return !!(this.startup && this.startup.active);
+  }
+
+  publicStartup() {
+    const st = this.startup;
+    if (!st) return null;
+    return {
+      runId: st.runId,
+      active: st.active,
+      phase: st.phase,
+      total: st.total,
+      done: st.done,
+      alive: st.alive,
+      skippedRemoval: st.skippedRemoval,
+      error: st.error || '',
+      startedAt: st.startedAt,
+      finishedAt: st.finishedAt,
+      dead: st.dead.map((d) => ({ ...d })),
+    };
   }
 
   persist() {
@@ -110,6 +143,7 @@ class Manager {
   // -------------------------------------------------------------- generation
 
   generate() {
+    if (this.startupBusy()) return { ok: false, error: STARTUP_BUSY_ERROR };
     if (!this.helper.exists()) {
       return { ok: false, error: 'Не найден помощник warp-probe.exe — переустановите приложение' };
     }
@@ -406,6 +440,7 @@ class Manager {
   }
 
   async check(id) {
+    if (this.startupBusy()) return { ok: false, error: STARTUP_BUSY_ERROR };
     const cfg = this.find(id);
     if (!cfg) return { ok: false, error: 'Конфиг не найден' };
     if (!cfg.conf) {
@@ -417,6 +452,7 @@ class Manager {
   }
 
   async checkAll() {
+    if (this.startupBusy()) return { ok: false, error: STARTUP_BUSY_ERROR };
     const s = this.store.state.settings;
     const ids = this.store.state.configs.filter((c) => c.conf).map((c) => c.id);
     await runPool(ids, s.concurrency, (id) => this.verifyConfig(id, { useEndpointMode: true }));
@@ -424,6 +460,7 @@ class Manager {
   }
 
   async scanNow(id) {
+    if (this.startupBusy()) return { ok: false, error: STARTUP_BUSY_ERROR };
     if (!this.helper.exists()) return { ok: false, error: 'Не найден помощник warp-probe.exe' };
     const cfg = this.find(id);
     if (!cfg) return { ok: false, error: 'Конфиг не найден' };
@@ -432,15 +469,79 @@ class Manager {
     return { ok: res.ok, error: res.error };
   }
 
+  // ------------------------------------------------------------------- best
+
+  // Lower is better: real handshake time plus the real HTTPS round trip
+  // through the tunnel. Returns null for configs that cannot be imported.
+  scoreConfig(cfg) {
+    if (!cfg || cfg.importedAs) return null;
+    if (cfg.status !== T.VERIFIED || !cfg.probe || !cfg.probe.ok || !cfg.conf) return null;
+    const hs = Number(cfg.probe.handshake_ms);
+    const tr = Number(cfg.probe.trace_ms);
+    if (Number.isFinite(hs) && Number.isFinite(tr)) return hs + tr;
+    const total = Number(cfg.probe.total_ms);
+    if (Number.isFinite(total)) return total;
+    return Number.POSITIVE_INFINITY;
+  }
+
+  bestCandidate() {
+    let best = null;
+    let bestScore = Number.POSITIVE_INFINITY;
+    for (const cfg of this.store.state.configs) {
+      const score = this.scoreConfig(cfg);
+      if (score === null) continue;
+      if (!best || score < bestScore) {
+        best = cfg;
+        bestScore = score;
+      }
+    }
+    return best ? { cfg: best, score: bestScore } : null;
+  }
+
+  bestInfo() {
+    const found = this.bestCandidate();
+    if (!found) return null;
+    const p = found.cfg.probe || {};
+    const hs = Number(p.handshake_ms);
+    const tr = Number(p.trace_ms);
+    return {
+      id: found.cfg.id,
+      name: found.cfg.name,
+      score: Number.isFinite(found.score) ? Math.round(found.score) : null,
+      handshake_ms: Number.isFinite(hs) ? Math.round(hs) : null,
+      trace_ms: Number.isFinite(tr) ? Math.round(tr) : null,
+    };
+  }
+
+  async importBest() {
+    if (this.startupBusy()) return { ok: false, error: STARTUP_BUSY_ERROR, imported: [], failed: [] };
+    const found = this.bestCandidate();
+    if (!found) {
+      return {
+        ok: false,
+        error: 'Нет проверенных конфигов, которые ещё не импортированы в AmneziaWG',
+        imported: [],
+        failed: [],
+      };
+    }
+    const info = this.bestInfo();
+    const res = await this.importIds([found.cfg.id]);
+    if (res.ok) res.best = info;
+    return res;
+  }
+
   // ------------------------------------------------------------- importing
 
   async importIds(ids) {
+    if (this.startupBusy()) return { ok: false, error: STARTUP_BUSY_ERROR, imported: [], failed: [] };
     const preFailed = [];
     const eligible = [];
     for (const id of ids) {
       const cfg = this.find(id);
       if (!cfg) continue;
-      if (cfg.importedAs) {
+      if (this.importing.has(cfg.id)) {
+        preFailed.push({ id, name: cfg.name, error: 'импорт уже выполняется' });
+      } else if (cfg.importedAs) {
         preFailed.push({ id, name: cfg.name, error: `уже импортирован как ${cfg.importedAs}` });
       } else if (cfg.status !== T.VERIFIED || !cfg.probe || !cfg.probe.ok) {
         preFailed.push({ id, name: cfg.name, error: 'импортировать можно только проверенный конфиг' });
@@ -459,28 +560,34 @@ class Manager {
       };
     }
 
-    const { results } = await this.importer.importMany(
-      eligible.map((c) => ({ name: c.name, conf: c.conf }))
-    );
-    const imported = [];
-    const failed = [...preFailed];
-    results.forEach((r) => {
-      const cfg = eligible[r.index];
-      if (!cfg) return;
-      if (r.ok) {
-        cfg.name = r.name;
-        cfg.importedAs = r.name;
-        cfg.importedAt = new Date().toISOString();
-        imported.push({ id: cfg.id, name: r.name });
-      } else {
-        failed.push({ id: cfg.id, name: cfg.name, error: r.error || 'не удалось импортировать' });
-      }
-    });
-    this.persist();
-    return { ok: imported.length > 0, imported, failed };
+    for (const cfg of eligible) this.importing.add(cfg.id);
+    try {
+      const { results } = await this.importer.importMany(
+        eligible.map((c) => ({ name: c.name, conf: c.conf }))
+      );
+      const imported = [];
+      const failed = [...preFailed];
+      results.forEach((r) => {
+        const cfg = eligible[r.index];
+        if (!cfg) return;
+        if (r.ok) {
+          cfg.name = r.name;
+          cfg.importedAs = r.name;
+          cfg.importedAt = new Date().toISOString();
+          imported.push({ id: cfg.id, name: r.name });
+        } else {
+          failed.push({ id: cfg.id, name: cfg.name, error: r.error || 'не удалось импортировать' });
+        }
+      });
+      this.persist();
+      return { ok: imported.length > 0, imported, failed };
+    } finally {
+      for (const cfg of eligible) this.importing.delete(cfg.id);
+    }
   }
 
   async importVerified() {
+    if (this.startupBusy()) return { ok: false, error: STARTUP_BUSY_ERROR, imported: [], failed: [] };
     const ids = this.store.state.configs
       .filter((c) => c.status === T.VERIFIED && c.probe && c.probe.ok && !c.importedAs)
       .map((c) => c.id);
@@ -490,9 +597,168 @@ class Manager {
     return this.importIds(ids);
   }
 
+  // ----------------------------------------------------------- startup check
+
+  // If a config was removed in AmneziaWG outside of this app, forget that it
+  // was imported. Skipped when the config directory is unavailable.
+  reconcileImported() {
+    const names = typeof this.importer.listNamesSafe === 'function' ? this.importer.listNamesSafe() : null;
+    if (!names) return;
+    const onDisk = new Set(names.map((n) => String(n).toLowerCase()));
+    let changed = false;
+    for (const cfg of this.store.state.configs) {
+      if (cfg.importedAs && !onDisk.has(String(cfg.importedAs).toLowerCase())) {
+        cfg.importedAs = null;
+        cfg.importedAt = null;
+        changed = true;
+      }
+    }
+    if (changed) this.persist();
+  }
+
+  // Re-checks every saved config exactly as it is (current endpoint, no auto
+  // switching). Dead imported configs are removed from AmneziaWG, unless none
+  // of the configs answered at all — that looks like a network outage, and
+  // wiping AmneziaWG because of it would be worse than keeping stale entries.
+  startupCheck() {
+    if (this.startupPromise) return this.startupPromise;
+    if (this.startupBusy()) return Promise.resolve(null);
+    if (!this.helper.exists()) return Promise.resolve(null);
+    const ids = this.store.state.configs.filter((c) => c.conf).map((c) => c.id);
+    if (!ids.length) return Promise.resolve(null);
+
+    const st = {
+      runId: `${Date.now()}-${crypto.randomBytes(3).toString('hex')}`,
+      active: true,
+      phase: 'checking',
+      total: ids.length,
+      done: 0,
+      alive: 0,
+      dead: [],
+      skippedRemoval: false,
+      error: '',
+      startedAt: new Date().toISOString(),
+      finishedAt: null,
+    };
+    this.startup = st;
+    this.emit();
+
+    this.startupPromise = (async () => {
+      try {
+        const s = this.store.state.settings;
+        await runPool(ids, s.concurrency, async (id) => {
+          try {
+            const cfg = this.find(id);
+            if (!cfg || !cfg.conf) return;
+            await this.directCheck(id, s.checkTimeoutSec * 1000);
+          } catch (err) {
+            const cur = this.find(id);
+            if (cur) {
+              cur.status = T.FAILED;
+              cur.probe = {
+                ok: false,
+                stage: 'internal',
+                error: String((err && err.message) || err),
+                endpoint: cur.endpoint || '',
+              };
+              this.persist();
+            }
+          } finally {
+            st.done = Math.min(st.total, st.done + 1);
+            this.emit();
+          }
+        });
+
+        const dead = [];
+        let alive = 0;
+        for (const id of ids) {
+          const cfg = this.find(id);
+          if (!cfg) continue;
+          if (cfg.status === T.VERIFIED) {
+            alive += 1;
+            continue;
+          }
+          if (cfg.status !== T.FAILED) continue;
+          dead.push({
+            id: cfg.id,
+            name: cfg.name,
+            error: (cfg.probe && cfg.probe.error) || '',
+            endpoint: cfg.endpoint || '',
+            wasImported: !!cfg.importedAs,
+            importedAs: cfg.importedAs || null,
+            removed: false,
+            removeError: '',
+          });
+        }
+        st.alive = alive;
+        st.dead = dead;
+
+        const deadImported = dead.filter((d) => d.wasImported && d.importedAs);
+        const allDead = dead.length > 0 && alive === 0;
+        // Not a single config answered: treat it as a network/WARP outage and
+        // do not touch AmneziaWG, even if some dead configs were imported.
+        if (allDead) st.skippedRemoval = true;
+
+        if (deadImported.length && !allDead) {
+          st.phase = 'removing';
+          this.emit();
+          const byName = new Map();
+          for (const d of deadImported) {
+            if (!byName.has(d.importedAs)) byName.set(d.importedAs, []);
+            byName.get(d.importedAs).push(d);
+          }
+          let results;
+          try {
+            const rm = await this.importer.removeNames([...byName.keys()]);
+            results = Array.isArray(rm && rm.results) ? rm.results : [];
+          } catch (err) {
+            const msg = String((err && err.message) || err);
+            results = [...byName.keys()].map((name) => ({ name, ok: false, error: msg }));
+          }
+          for (const r of results) {
+            const items = byName.get(r.name);
+            if (!items) continue;
+            for (const d of items) {
+              if (r.ok) {
+                d.removed = true;
+                d.removeError = '';
+                const cfg = this.find(d.id);
+                if (cfg && cfg.importedAs === d.importedAs) {
+                  cfg.importedAs = null;
+                  cfg.importedAt = null;
+                }
+              } else {
+                d.removeError = r.error || 'не удалось удалить из AmneziaWG';
+              }
+            }
+          }
+          for (const [name, items] of byName) {
+            if (results.some((r) => r.name === name)) continue;
+            for (const d of items) d.removeError = 'не получен результат удаления';
+          }
+        }
+
+        st.phase = 'done';
+        st.active = false;
+        st.finishedAt = new Date().toISOString();
+        this.persist();
+      } catch (err) {
+        st.error = String((err && err.message) || err);
+        st.phase = 'done';
+        st.active = false;
+        st.finishedAt = new Date().toISOString();
+        this.emit();
+      } finally {
+        this.startupPromise = null;
+      }
+    })();
+    return this.startupPromise;
+  }
+
   // --------------------------------------------------------------- deletion
 
   remove(id) {
+    if (this.startupBusy()) return { ok: false, error: STARTUP_BUSY_ERROR };
     const before = this.store.state.configs.length;
     this.store.state.configs = this.store.state.configs.filter((c) => c.id !== id);
     if (this.store.state.configs.length !== before) this.persist();
@@ -500,7 +766,9 @@ class Manager {
   }
 
   clear() {
+    if (this.startupBusy()) return { ok: false, error: STARTUP_BUSY_ERROR };
     this.store.state.configs = [];
+    this.startup = null;
     this.persist();
     return { ok: true };
   }

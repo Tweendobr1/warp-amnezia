@@ -108,6 +108,7 @@ function registerIpc() {
 
   handle('configs:import', async (id) => manager.importIds([String(id || '')]));
   handle('configs:importVerified', async () => manager.importVerified());
+  handle('configs:importBest', async () => manager.importBest());
 
   handle('configs:export', async (id) => {
     const cfg = manager.find(String(id || ''));
@@ -191,6 +192,12 @@ function createWindow() {
   mainWindow.webContents.on('will-navigate', (event, url) => {
     if (!url.startsWith('file:')) event.preventDefault();
   });
+  mainWindow.webContents.once('did-finish-load', () => {
+    if (!manager) return;
+    manager.startupCheck().catch((err) => {
+      console.error('[startup] check failed:', err && err.message ? err.message : err);
+    });
+  });
   mainWindow.loadFile(path.join(__dirname, 'renderer', 'index.html'));
 }
 
@@ -217,6 +224,7 @@ if (!gotLock) {
       importer,
       emit: broadcastState,
     });
+    manager.reconcileImported();
     registerIpc();
     createWindow();
   });
